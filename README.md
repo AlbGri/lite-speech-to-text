@@ -96,3 +96,7 @@ Distribuzione:
 ```powershell
 Compress-Archive -Path "dist\LiteSpeechToText\*" -DestinationPath "LiteSpeechToText-v1.0.0-windows.zip"
 ```
+
+## Licenza
+
+[AGPL-3.0](LICENSE)
