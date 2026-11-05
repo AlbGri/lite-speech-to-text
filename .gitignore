@@ -21,7 +21,12 @@ vosk-model-*/
 .vscode/
 .idea/
 
-# Claude
+# Documenti privati
+/*.md
+!/README.md
+!/CHANGELOG.md
+CLAUDE.md
+_local/
 .claude/
 
 # OS

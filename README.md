@@ -85,7 +85,11 @@ pip install pyinstaller
 pyinstaller LiteSpeechToText.spec --noconfirm
 ```
 
-L'eseguibile viene creato in `dist/LiteSpeechToText/`. I modelli vanno nella cartella `models/` accanto all'exe.
+L'eseguibile viene creato in `dist/LiteSpeechToText/`. I modelli vanno nella cartella `models/` accanto all'exe:
+
+```powershell
+Copy-Item -Recurse -Force models dist\LiteSpeechToText\
+```
 
 Distribuzione:
 
