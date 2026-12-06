@@ -246,7 +246,7 @@ class SettingsDialog(QDialog):
         if device_index is None:
             return
         self.mic_test_btn.setEnabled(False)
-        self.mic_test_btn.setText("Testando...")
+        self.mic_test_btn.setText("Parla adesso...")
         QApplication.processEvents()
         try:
             level = test_microphone(device_index)

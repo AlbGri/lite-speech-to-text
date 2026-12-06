@@ -48,7 +48,9 @@ AUDIO_FORMAT = pyaudio.paInt16
 AUDIO_CHANNELS = 1
 AUDIO_RATE = 16000
 MIN_RECORDING_DURATION = 0.3
-MIC_TEST_DURATION = 1.5
+MIC_TEST_DURATION = 3.0
+# Le cuffie Bluetooth danno ~1 s di silenzio mentre passano alla modalita' chiamata
+MIC_TEST_SKIP = 1.0
 MIC_TEST_THRESHOLD = 0.005
 
 VOSK_MODEL_URLS = {
@@ -185,7 +187,10 @@ def find_microphone(config: dict) -> int:
 
 
 def test_microphone(device_index: int) -> float:
-    """Testa un microfono. Ritorna il livello medio (0.0 - 1.0)."""
+    """Testa un microfono. Ritorna il livello del mezzo secondo piu' forte (0.0 - 1.0).
+
+    Il mezzo secondo piu' forte, invece della media, non risente delle pause fra le parole.
+    """
     p = pyaudio.PyAudio()
     try:
         stream = p.open(
@@ -204,8 +209,10 @@ def test_microphone(device_index: int) -> float:
         stream.stop_stream()
         stream.close()
 
-        audio = np.frombuffer(b"".join(frames), dtype=np.int16)
-        return float(np.abs(audio).mean() / 32768.0)
+        audio = np.frombuffer(b"".join(frames), dtype=np.int16)[int(AUDIO_RATE * MIC_TEST_SKIP):]
+        half_second = AUDIO_RATE // 2
+        blocks = np.abs(audio[:len(audio) // half_second * half_second].astype(np.float32))
+        return float(blocks.reshape(-1, half_second).mean(axis=1).max() / 32768.0)
     finally:
         p.terminate()
 
