@@ -3,6 +3,7 @@
 
 import json
 import logging
+import multiprocessing
 import os
 import signal
 import sys
@@ -14,7 +15,7 @@ from PyQt6.QtGui import QAction, QColor, QIcon, QPainter, QPixmap
 from PyQt6.QtWidgets import (
     QApplication, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
     QGroupBox, QHBoxLayout, QLabel, QMessageBox, QPushButton, QRadioButton, QSystemTrayIcon,
-    QMenu, QVBoxLayout, QProgressDialog,
+    QMenu, QVBoxLayout, QProgressDialog, QSpinBox,
 )
 from pynput import keyboard
 
@@ -23,7 +24,8 @@ from stt_core import (
     STTEngine, get_microphones, test_microphone, get_available_engines,
 )
 from trascrivi_file import (
-    FILE_ENGINES, TranscriptionCancelled, format_transcript, transcribe_file,
+    EMBEDDING_MODEL, FILE_ENGINES, SEGMENTATION_MODEL, TranscriptionCancelled,
+    diarization_available, format_transcript, transcribe_file,
 )
 
 logging.basicConfig(level=logging.INFO, format="%(message)s")
@@ -122,10 +124,18 @@ class FileOptionsDialog(QDialog):
         for code, name in SUPPORTED_LANGUAGES.items():
             self.lang_combo.addItem(f"{name} ({code})", code)
         self.engine_combo.currentIndexChanged.connect(self._update_language)
+        self.speakers_spin = QSpinBox()
+        self.speakers_spin.setRange(1, 9)
+        self.speakers_spin.setSpecialValueText("Non separare le voci")
+        if not diarization_available():
+            self.speakers_spin.setEnabled(False)
+            self.speakers_spin.setToolTip(
+                f"Servono in models/ {SEGMENTATION_MODEL} e {EMBEDDING_MODEL}")
 
         layout.addRow("File:", QLabel(file_name))
         layout.addRow("Engine:", self.engine_combo)
         layout.addRow("Lingua:", self.lang_combo)
+        layout.addRow("Persone che parlano:", self.speakers_spin)
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(self.accept)
@@ -395,6 +405,7 @@ class TrayApp(QObject):
 
         engine_type = options.engine_combo.currentData()
         lang_code = options.lang_combo.currentData()
+        speakers = options.speakers_spin.value()
         cancel = threading.Event()
         self._file_progress = QProgressDialog(
             "Lettura del file...", "Annulla", 0, 100)
@@ -417,7 +428,7 @@ class TrayApp(QObject):
         def _job() -> None:
             try:
                 parts = transcribe_file(
-                    source_path, engine_type, lang_code, allow_internet,
+                    source_path, engine_type, lang_code, allow_internet, speakers,
                     on_progress=lambda m, f: self._file_signals.progress.emit(m, int(f * 100)),
                     cancel=cancel)
                 Path(output).write_text(format_transcript(parts), encoding="utf-8")
@@ -597,6 +608,8 @@ class TrayApp(QObject):
 
 def main() -> None:
     """Entry point dell'applicazione."""
+    # Nell'exe il processo che separa le voci riparte da qui: freeze_support lo devia
+    multiprocessing.freeze_support()
     if getattr(sys, "frozen", False):
         os.chdir(Path(sys.executable).resolve().parent)
 
