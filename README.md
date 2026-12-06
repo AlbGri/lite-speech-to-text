@@ -1,18 +1,21 @@
 # Lite Speech-to-Text
 
-Trascrizione vocale in tempo reale con supporto multi-engine e multi-lingua.
+Dettatura vocale e trascrizione di file audio e video, con piu' motori di riconoscimento e piu' lingue.
 
-Applicazione system tray: tieni premuto **CTRL sinistro** per registrare, rilascia per trascrivere. Il testo viene copiato in clipboard e incollato automaticamente.
+Applicazione system tray: tieni premuto **CTRL sinistro** per registrare, rilascia per trascrivere. Il testo viene incollato dove si trova il cursore, seguito da Invio. Togliendo la spunta a "Invio automatico" nel menu, l'Invio non parte e le frasi successive si accodano, comodo nelle chat con un'AI dove si rilegge prima di inviare.
 
 ![Impostazioni](docs/screenshot.png)
 
 ## Engines
 
-| Engine | Device | Tempo | Note |
-|--------|--------|-------|------|
-| Whisper Small | GPU CUDA | 1-2s | Buon compromesso velocita'/accuratezza |
-| Whisper Turbo | GPU CUDA | 3-5s | Massima accuratezza (large-v3-turbo, raccomandato) |
-| Vosk | CPU | 0.5-1.7s | Leggero, completamente offline |
+| Engine | Device | Dettatura di 12 s | File di 15 min | Note |
+|--------|--------|-------------------|----------------|------|
+| Whisper Small | GPU CUDA | 1,8 s | non misurato | Buon compromesso fra velocita' e accuratezza |
+| Whisper Turbo | GPU CUDA | 2,2 s | 79 s | Il piu' accurato (large-v3-turbo), consigliato per i file |
+| Parakeet | CPU | 1,7 s | 141 s | Veloce senza GPU (parakeet-tdt-0.6b-v3 int8), riconosce la lingua da solo |
+| Vosk | CPU | 2,0 s | non usato per i file | Leggero, modello piccolo |
+
+Tempi misurati su una GTX 1050 Ti da 4 GB e una CPU a 8 thread, con audio registrato in un ambiente rumoroso e caricamento del modello escluso.
 
 ## Lingue supportate
 
@@ -28,8 +31,8 @@ pip install -r requirements.txt
 
 ### Requisiti di sistema
 
-- **Vosk (CPU)**: qualsiasi CPU, ~2GB RAM
-- **Whisper (GPU)**: NVIDIA con CUDA, CUDA Toolkit installato
+- **Vosk e Parakeet (CPU)**: qualsiasi CPU
+- **Whisper (GPU)**: scheda NVIDIA con un driver recente. Le librerie CUDA arrivano con i pacchetti `nvidia-cublas-cu12` e `nvidia-cudnn-cu12` di `requirements.txt` e non serve installare il CUDA Toolkit. Restano alla versione 12 perche' la 13 non supporta le schede Pascal (GTX 10xx)
 
 ### Modelli
 
@@ -37,16 +40,20 @@ Tutti i modelli vanno nella cartella `models/`:
 
 ```
 lite-speech-to-text/
-  lite_speech_to_text.py
-  stt_core.py
   models/
-    vosk-model-small-it-0.22/              <-- Vosk (download automatico)
-    models--Systran--faster-whisper-small/  <-- Whisper (download automatico)
+    vosk-model-small-it-0.22/                 <-- Vosk (download automatico)
+    models--Systran--faster-whisper-small/    <-- Whisper (download automatico)
+    parakeet-tdt-0.6b-v3-int8/                <-- Parakeet (a mano)
+    sherpa-onnx-pyannote-segmentation-3-0/    <-- separazione delle voci (a mano)
+    nemo_en_titanet_small.onnx                <-- separazione delle voci (a mano)
 ```
 
-**Download automatico**: selezionare modalita' ONLINE nelle impostazioni al primo avvio. I modelli vengono scaricati automaticamente in `models/` (Whisper e Vosk). Una finestra di progresso mostra l'avanzamento del download.
+**Download automatico**: selezionare modalita' ONLINE nelle impostazioni al primo avvio. Whisper e Vosk vengono scaricati in `models/`, con una finestra che mostra l'avanzamento.
 
-**Download manuale** (opzionale): scaricare i modelli da [alphacephei.com/vosk/models](https://alphacephei.com/vosk/models) (Vosk) o [HuggingFace](https://huggingface.co/Systran) (Whisper) ed estrarre in `models/`
+**Download manuale**: Vosk da [alphacephei.com/vosk/models](https://alphacephei.com/vosk/models), Whisper da [HuggingFace](https://huggingface.co/Systran). Parakeet e i modelli per separare le voci vengono dalle release di [k2-fsa/sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx/releases) e si scaricano solo a mano.
+
+- Parakeet: release `asr-models`, archivio `sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2` (sha256 `1495e91b59d7fc53ddca91f3431758ec99f8fa253fdb0e1e851be0f72b14b0f9`). Bastano `encoder.int8.onnx`, `decoder.int8.onnx`, `joiner.int8.onnx` e `tokens.txt`, da mettere in `models/parakeet-tdt-0.6b-v3-int8/`
+- Separazione delle voci: dalla release `speaker-segmentation-models` l'archivio `sherpa-onnx-pyannote-segmentation-3-0.tar.bz2`, da estrarre in `models/`; dalla release `speaker-recongition-models` (il refuso e' nel nome della release) il file `nemo_en_titanet_small.onnx`, da mettere in `models/`
 
 ## Utilizzo
 
@@ -55,27 +62,46 @@ conda activate speech-to-text
 python lite_speech_to_text.py
 ```
 
-L'applicazione parte nel system tray (icona accanto all'orologio). Al primo avvio si apre la finestra impostazioni per configurare microfono, lingua e engine. Le impostazioni vengono salvate in `config.json`.
+L'applicazione parte nel system tray (icona accanto all'orologio). Al primo avvio si apre la finestra impostazioni per configurare microfono, lingua e engine. Le impostazioni vengono salvate in `config.json`. Il microfono e' salvato per nome: se all'avvio non e' collegato, l'icona lo segnala e l'app resta aperta.
 
 ### Controlli
 
 - **CTRL sinistro** (tenere premuto): registra
-- **CTRL sinistro** (rilasciare): trascrive e incolla
-- **Click destro** sull'icona tray: menu (impostazioni, esci)
+- **CTRL sinistro** (rilasciare): trascrive e incolla. Se non c'e' voce non incolla niente
+- **Click destro** sull'icona tray: menu con Sospendi dettatura, Invio automatico, Trascrivi file, Impostazioni ed Esci
 
 ### Icona tray
 
 - Verde: pronto
 - Rosso: registrazione in corso
 - Giallo: elaborazione in corso
-- Grigio: caricamento modello
+- Grigio: caricamento del modello, errore o dettatura sospesa
+
+## Trascrizione di file
+
+"Trascrivi file..." nel menu chiede il file (audio o video, per esempio m4a, mp3, wav, ogg, flac, mp4, mkv, mov), il motore, la lingua e quante persone parlano, poi dove salvare il testo. Ogni riga riporta l'orario d'inizio, per esempio `[0:01:05] Buongiorno a tutti, partiamo dal primo punto.` Durante il lavoro una barra mostra l'avanzamento, con il pulsante Annulla, e la dettatura resta ferma fino alla fine.
+
+Conviene indicare la lingua. In automatico Whisper la decide dai primi 30 secondi e la usa per tutto il file.
+
+Da riga di comando:
+
+```bash
+python trascrivi_file.py riunione.m4a --lingua it --persone 2 -o riunione.txt
+```
+
+`--engine` sceglie fra `whisper_turbo` (predefinito), `whisper_small` e `parakeet`. Senza `-o` il testo va in un `.txt` accanto al file, e un `.txt` che esiste gia' non viene sovrascritto.
+
+### Separazione delle voci
+
+Indicando 2 o piu' persone, ogni riga comincia con `Persona 1:`, `Persona 2:` e cosi' via, numerate nell'ordine in cui parlano la prima volta. Il numero va indicato perche' nelle prove, lasciato al modello, le voci finivano tutte in una. Con Whisper le righe si spezzano dove cambia voce, con Parakeet ogni pezzo (fino a 20 s) va a una persona sola. Le battute molto brevi e i cambi rapidi possono finire alla persona sbagliata. Su 15 minuti di audio la separazione aggiunge circa due minuti di CPU.
 
 ## Struttura
 
 | File | Descrizione |
 |------|-------------|
-| `lite_speech_to_text.py` | UI PyQt6: system tray, impostazioni, entry point |
+| `lite_speech_to_text.py` | UI PyQt6: system tray, impostazioni, trascrizione di file dal menu, entry point |
 | `stt_core.py` | Logica core: audio, trascrizione, modelli |
+| `trascrivi_file.py` | Trascrizione di file e separazione delle voci, anche da riga di comando |
 | `config.json` | Impostazioni utente (generato automaticamente) |
 
 ## Build eseguibile
