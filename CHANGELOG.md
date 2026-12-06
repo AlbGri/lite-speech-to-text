@@ -11,6 +11,7 @@ Diventerà la versione 1.1.0 con il prossimo eseguibile.
 - Voce di menu "Sospendi dettatura"; durante la trascrizione di un file CTRL non registra
 - Parakeet e Vosk non incollano più parole inventate quando non si parla
 - Il microfono si ritrova per nome, e se all'avvio manca l'app lo segnala invece di chiudersi
+- Il test del microfono nelle impostazioni funziona anche con le cuffie Bluetooth
 - Whisper su GPU non richiede più il CUDA Toolkit installato a parte
 
 ## 1.0.0 - 11 febbraio 2026
