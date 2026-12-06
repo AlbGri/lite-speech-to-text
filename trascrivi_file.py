@@ -132,7 +132,7 @@ def diarize(audio: np.ndarray, speakers: int, threads: int,
 
 
 def speaker_at(turns: list[Turn], start: float, end: float) -> int:
-    """La persona che parla di piu' fra start ed end, o quella del turno piu' vicino."""
+    """La persona che parla di più fra start ed end, o quella del turno più vicino."""
     overlap: dict[int, float] = {}
     for turn_start, turn_end, speaker in turns:
         shared = min(end, turn_end) - max(start, turn_start)
@@ -206,7 +206,7 @@ def transcribe_file(path: Path, engine_type: str, lang_code: str | None,
 
 
 def absorb_single_words(groups: list[list]) -> list[list]:
-    """Unisce ogni gruppo [persona, inizio, parole] di una parola sola al vicino piu' lungo."""
+    """Unisce ogni gruppo [persona, inizio, parole] di una parola sola al vicino più lungo."""
     while len(groups) > 1:
         i = next((i for i, group in enumerate(groups) if len(group[2]) == 1), None)
         if i is None:
@@ -236,7 +236,7 @@ def whisper_parts(segments, duration: float,
     Con i turni di parola ogni parola va alla persona che parla in quel momento, e il segmento
     si spezza dove cambia voce: Whisper a volte unisce in un segmento due persone. I confini dei
     turni sono imprecisi di qualche decimo di secondo, quindi una parola isolata va con il
-    gruppo vicino piu' lungo.
+    gruppo vicino più lungo.
     """
     for seg in segments:
         done = min(seg.end / duration, 1.0)
@@ -286,7 +286,7 @@ def main() -> None:
     if not args.file.is_file():
         sys.exit(f"File non trovato: {args.file}")
     if output.exists():
-        sys.exit(f"Esiste gia' {output}: indica un altro file di uscita")
+        sys.exit(f"Esiste già {output}: indica un altro file di uscita")
     if args.persone >= 2 and not diarization_available():
         sys.exit(f"Per separare le voci servono in models/ {SEGMENTATION_MODEL} "
                  f"e {EMBEDDING_MODEL}")

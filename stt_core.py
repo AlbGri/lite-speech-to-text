@@ -23,7 +23,7 @@ log = logging.getLogger(__name__)
 
 
 def add_cuda_libraries() -> None:
-    """Mette nel PATH le DLL CUDA dei pacchetti nvidia-*: ctranslate2 le cerca li'."""
+    """Mette nel PATH le DLL CUDA dei pacchetti nvidia-*: ctranslate2 le cerca lì."""
     try:
         import nvidia
     except ImportError:
@@ -49,7 +49,7 @@ AUDIO_CHANNELS = 1
 AUDIO_RATE = 16000
 MIN_RECORDING_DURATION = 0.3
 MIC_TEST_DURATION = 3.0
-# Le cuffie Bluetooth danno ~1 s di silenzio mentre passano alla modalita' chiamata
+# Le cuffie Bluetooth danno ~1 s di silenzio mentre passano alla modalità chiamata
 MIC_TEST_SKIP = 1.0
 MIC_TEST_THRESHOLD = 0.005
 
@@ -67,28 +67,28 @@ ENGINE_INFO = {
         "name": "WHISPER SMALL",
         "model": "small",
         "size": "~460 MB",
-        "desc": "1-2s, GPU",
+        "desc": "GPU, meno accurato di Turbo",
         "device": "GPU CUDA",
     },
     "whisper_turbo": {
         "name": "WHISPER TURBO",
         "model": "large-v3-turbo",
         "size": "~1.6 GB",
-        "desc": "3-5s, GPU, massima accuratezza (raccomandato)",
+        "desc": "GPU, il più accurato (consigliato)",
         "device": "GPU CUDA",
     },
     "vosk": {
         "name": "VOSK",
         "model": None,
         "size": "~50 MB",
-        "desc": "0.5-1.7s, CPU",
+        "desc": "CPU, modello piccolo, il meno accurato, senza punteggiatura",
         "device": "CPU",
     },
     "parakeet": {
         "name": "PARAKEET",
         "model": None,
         "size": "~650 MB",
-        "desc": "1-2s, CPU, con punteggiatura",
+        "desc": "CPU, il migliore senza GPU, con punteggiatura",
         "device": "CPU",
     },
 }
@@ -174,7 +174,7 @@ def find_microphone(config: dict) -> int:
     nome; un indice inesistente passato a PortAudio chiude il processo senza eccezione.
 
     Raises:
-        RuntimeError: se il microfono non e' collegato.
+        RuntimeError: se il microfono non è collegato.
     """
     microphones = get_microphones()
     name = config.get("device_name")
@@ -187,9 +187,9 @@ def find_microphone(config: dict) -> int:
 
 
 def test_microphone(device_index: int) -> float:
-    """Testa un microfono. Ritorna il livello del mezzo secondo piu' forte (0.0 - 1.0).
+    """Testa un microfono. Ritorna il livello del mezzo secondo più forte (0.0 - 1.0).
 
-    Il mezzo secondo piu' forte, invece della media, non risente delle pause fra le parole.
+    Il mezzo secondo più forte, invece della media, non risente delle pause fra le parole.
     """
     p = pyaudio.PyAudio()
     try:
@@ -218,7 +218,7 @@ def test_microphone(device_index: int) -> float:
 
 
 def check_whisper_lib() -> bool:
-    """Controlla se faster-whisper e' installata."""
+    """Controlla se faster-whisper è installata."""
     try:
         import faster_whisper  # noqa: F401
         return True
@@ -251,7 +251,7 @@ def find_whisper_model(model_name: str) -> str | None:
 
 
 def check_vosk_lib() -> bool:
-    """Controlla se vosk e' installata."""
+    """Controlla se vosk è installata."""
     try:
         import vosk  # noqa: F401
         return True
@@ -349,7 +349,7 @@ def load_whisper(engine_type: str, allow_internet: bool,
 
     Args:
         engine_type: "whisper_small" o "whisper_turbo".
-        allow_internet: Se False, il modello deve essere gia' in models/.
+        allow_internet: Se False, il modello deve essere già in models/.
         on_progress: Riceve i messaggi di avanzamento.
 
     Returns:
@@ -370,7 +370,7 @@ def load_whisper(engine_type: str, allow_internet: bool,
         if not allow_internet:
             raise FileNotFoundError(
                 f"Modello Whisper '{model_name}' non trovato. "
-                "Seleziona modalita' ONLINE per il download.")
+                "Seleziona modalità ONLINE per il download.")
         on_progress(f"Download Whisper ({size})...")
         log.info("Download + caricamento Whisper '%s'...", model_name)
         model = WhisperModel(model_name, device="auto", compute_type="auto",
@@ -419,7 +419,7 @@ def has_speech(audio: np.ndarray) -> bool:
 
 
 def split_audio(audio: np.ndarray) -> list[tuple[int, np.ndarray]]:
-    """Taglia l'audio in pezzi di al massimo 20 s, nel punto piu' silenzioso fra 10 e 20 s.
+    """Taglia l'audio in pezzi di al massimo 20 s, nel punto più silenzioso fra 10 e 20 s.
 
     Returns:
         Coppie (campione d'inizio, pezzo).

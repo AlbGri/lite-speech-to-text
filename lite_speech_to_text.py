@@ -287,7 +287,7 @@ class SettingsDialog(QDialog):
             QMessageBox.warning(
                 self, "Errore",
                 "Nessun engine disponibile.\n"
-                "Prova la modalita' ONLINE per scaricare i modelli.")
+                "Prova la modalità ONLINE per scaricare i modelli.")
             return
         self.result_config = {
             "allow_internet": self.online_radio.isChecked(),
