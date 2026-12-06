@@ -1,7 +1,12 @@
 pyaudio>=0.2.14
 numpy>=1.24.0
 faster-whisper>=1.0.0
+# Librerie CUDA per Whisper su GPU; la 13 non supporta piu' le schede Pascal (GTX 10xx)
+nvidia-cublas-cu12>=12,<13
+nvidia-cudnn-cu12>=9,<10
 vosk>=0.3.45
+sherpa-onnx>=2.0.1
+av>=19.0.2
 pynput>=1.7.6
 pyperclip>=1.8.2
 PyQt6>=6.5.0

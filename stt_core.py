@@ -12,7 +12,7 @@ import time
 import urllib.request
 import zipfile
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterator
 
 import numpy as np
 import pyaudio
@@ -20,6 +20,19 @@ import pyperclip
 from pynput import keyboard
 
 log = logging.getLogger(__name__)
+
+
+def add_cuda_libraries() -> None:
+    """Mette nel PATH le DLL CUDA dei pacchetti nvidia-*: ctranslate2 le cerca li'."""
+    try:
+        import nvidia
+    except ImportError:
+        return
+    bins = [str(p) for root in nvidia.__path__ for p in Path(root).glob("*/bin")]
+    os.environ["PATH"] = os.pathsep.join(bins + [os.environ.get("PATH", "")])
+
+
+add_cuda_libraries()
 
 SUPPORTED_LANGUAGES = {
     "it": "Italiano",
@@ -69,7 +82,21 @@ ENGINE_INFO = {
         "desc": "0.5-1.7s, CPU",
         "device": "CPU",
     },
+    "parakeet": {
+        "name": "PARAKEET",
+        "model": None,
+        "size": "~650 MB",
+        "desc": "1-2s, CPU, con punteggiatura",
+        "device": "CPU",
+    },
 }
+
+PARAKEET_DIR = "parakeet-tdt-0.6b-v3-int8"
+PARAKEET_FILES = ("encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt")
+# La RAM di Parakeet cresce con la lunghezza dell'audio: si trascrive a pezzi.
+PIECE_MAX_S = 20
+PIECE_MIN_S = 10
+SILENCE_WINDOW = 1600  # un decimo di secondo a 16 kHz
 
 
 def get_base_dir() -> Path:
@@ -136,6 +163,25 @@ def get_microphones() -> list[tuple[int, str]]:
         return devices
     finally:
         p.terminate()
+
+
+def find_microphone(config: dict) -> int:
+    """Indice attuale del microfono scelto nelle impostazioni.
+
+    Gli indici cambiano quando si collegano o scollegano dispositivi, quindi si cerca per
+    nome; un indice inesistente passato a PortAudio chiude il processo senza eccezione.
+
+    Raises:
+        RuntimeError: se il microfono non e' collegato.
+    """
+    microphones = get_microphones()
+    name = config.get("device_name")
+    for index, mic_name in microphones:
+        if mic_name == name or (name is None and index == config.get("device_index")):
+            return index
+    raise RuntimeError(
+        f"Microfono non trovato{f' ({name})' if name else ''}: "
+        "collegalo o sceglilo dalle impostazioni.")
 
 
 def test_microphone(device_index: int) -> float:
@@ -263,9 +309,20 @@ def download_vosk_model(
     return model_path
 
 
+def find_parakeet_model() -> Path | None:
+    """Cartella del modello Parakeet in models/, se completa."""
+    folder = get_models_dir() / PARAKEET_DIR
+    return folder if all((folder / f).exists() for f in PARAKEET_FILES) else None
+
+
 def get_available_engines(allow_internet: bool) -> dict[str, bool]:
     """Rileva engine disponibili. Ritorna {engine_type: disponibile}."""
     has_whisper = check_whisper_lib()
+    try:
+        import sherpa_onnx  # noqa: F401
+        has_sherpa = True
+    except ImportError:
+        has_sherpa = False
     return {
         "whisper_small": has_whisper and (
             find_whisper_model("small") is not None or allow_internet),
@@ -275,21 +332,131 @@ def get_available_engines(allow_internet: bool) -> dict[str, bool]:
         "vosk": check_vosk_lib() and (
             any(find_vosk_model(lc) for lc in SUPPORTED_LANGUAGES)
             or allow_internet),
+        "parakeet": has_sherpa and find_parakeet_model() is not None,
     }
+
+
+def load_whisper(engine_type: str, allow_internet: bool,
+                 on_progress: Callable[[str], None] = lambda m: None):
+    """Scarica (se necessario e permesso) e carica un modello Whisper.
+
+    Args:
+        engine_type: "whisper_small" o "whisper_turbo".
+        allow_internet: Se False, il modello deve essere gia' in models/.
+        on_progress: Riceve i messaggi di avanzamento.
+
+    Returns:
+        Il WhisperModel caricato.
+    """
+    from faster_whisper import WhisperModel
+    model_name = ENGINE_INFO[engine_type]["model"]
+    size = ENGINE_INFO[engine_type]["size"]
+    models_dir = get_models_dir()
+    models_dir.mkdir(exist_ok=True)
+    local_path = find_whisper_model(model_name)
+
+    if local_path:
+        on_progress(f"Caricamento Whisper ({size})...")
+        log.info("Caricamento Whisper da: %s", local_path)
+        model = WhisperModel(local_path, device="auto", compute_type="auto", num_workers=1)
+    else:
+        if not allow_internet:
+            raise FileNotFoundError(
+                f"Modello Whisper '{model_name}' non trovato. "
+                "Seleziona modalita' ONLINE per il download.")
+        on_progress(f"Download Whisper ({size})...")
+        log.info("Download + caricamento Whisper '%s'...", model_name)
+        model = WhisperModel(model_name, device="auto", compute_type="auto",
+                             num_workers=1, download_root=str(models_dir))
+    log.info("Modello Whisper caricato")
+
+    # Fix mel bins per turbo (deve essere 128, non 80)
+    if engine_type == "whisper_turbo":
+        mel_bins = model.feature_extractor.mel_filters.shape[0]
+        if mel_bins != 128:
+            from faster_whisper.feature_extractor import FeatureExtractor
+            model.feature_extractor = FeatureExtractor(feature_size=128)
+            log.info("Mel bins corretto da %d a 128 per turbo", mel_bins)
+    return model
+
+
+def load_parakeet(threads: int):
+    """Carica Parakeet da models/ sul processore.
+
+    Returns:
+        L'OfflineRecognizer di sherpa-onnx.
+    """
+    import sherpa_onnx
+    folder = find_parakeet_model()
+    if folder is None:
+        raise FileNotFoundError(
+            f"Modello Parakeet non trovato in models/{PARAKEET_DIR}/ "
+            f"(servono {', '.join(PARAKEET_FILES)})")
+    encoder, decoder, joiner, tokens = (str(folder / f) for f in PARAKEET_FILES)
+    return sherpa_onnx.OfflineRecognizer.from_transducer(
+        encoder, decoder, joiner, tokens, num_threads=threads, provider="cpu",
+        decoding_method="greedy_search", model_type="nemo_transducer")
+
+
+def has_speech(audio: np.ndarray) -> bool:
+    """Vero se Silero VAD (incluso in faster-whisper) trova voce nell'audio.
+
+    Parakeet e Vosk sul silenzio inventano parole brevi ("Yeah.", "No.").
+    Senza faster-whisper il controllo non si fa.
+    """
+    try:
+        from faster_whisper.vad import VadOptions, get_speech_timestamps
+    except ImportError:
+        return True
+    return bool(get_speech_timestamps(audio, VadOptions()))
+
+
+def split_audio(audio: np.ndarray) -> list[tuple[int, np.ndarray]]:
+    """Taglia l'audio in pezzi di al massimo 20 s, nel punto piu' silenzioso fra 10 e 20 s.
+
+    Returns:
+        Coppie (campione d'inizio, pezzo).
+    """
+    longest, shortest = PIECE_MAX_S * AUDIO_RATE, PIECE_MIN_S * AUDIO_RATE
+    pieces, start = [], 0
+    while len(audio) - start > longest:
+        zone = audio[start + shortest:start + longest]
+        windows = zone[:len(zone) // SILENCE_WINDOW * SILENCE_WINDOW].reshape(-1, SILENCE_WINDOW)
+        cut = start + shortest + int(np.argmin((windows ** 2).mean(axis=1))) * SILENCE_WINDOW
+        cut += SILENCE_WINDOW // 2
+        pieces.append((start, audio[start:cut]))
+        start = cut
+    pieces.append((start, audio[start:]))
+    return pieces
+
+
+def transcribe_parakeet(recognizer, audio: np.ndarray) -> Iterator[tuple[float, float, str]]:
+    """Trascrive con Parakeet un pezzo alla volta.
+
+    Yields:
+        (inizio in secondi, frazione dell'audio fatta, testo del pezzo).
+    """
+    pieces = split_audio(audio)
+    for start, piece in pieces:
+        stream = recognizer.create_stream()
+        stream.accept_waveform(AUDIO_RATE, piece)
+        recognizer.decode_stream(stream)
+        yield start / AUDIO_RATE, (start + len(piece)) / max(len(audio), 1), \
+            stream.result.text.strip()
 
 
 class STTEngine:
     """Engine STT: gestione audio, registrazione, trascrizione."""
 
     def __init__(self, config: dict) -> None:
-        self.device_index: int = config["device_index"]
+        self.config = config
         self.lang_code: str = config["lang_code"]
         self.engine_type: str = config["engine_type"]
         self.allow_internet: bool = config.get("allow_internet", False)
+        self.auto_enter: bool = config.get("auto_enter", True)
 
         info = ENGINE_INFO[self.engine_type]
         self.engine_name: str = info["name"]
-        self.model_name: str | None = info["model"]
         self.device_info: str = info["device"]
 
         self.threads, _ = detect_cpu_config()
@@ -317,10 +484,15 @@ class STTEngine:
 
     def load_model(self) -> None:
         """Carica il modello STT selezionato e apre lo stream audio."""
+        device_index = find_microphone(self.config)
         if self.engine_type in ("whisper_small", "whisper_turbo"):
-            self._load_whisper()
+            self.model = load_whisper(
+                self.engine_type, self.allow_internet, self.on_load_progress)
         elif self.engine_type == "vosk":
             self._load_vosk()
+        elif self.engine_type == "parakeet":
+            self.on_load_progress(f"Caricamento Parakeet ({ENGINE_INFO['parakeet']['size']})...")
+            self.model = load_parakeet(self.threads)
 
         # Stream audio persistente (evita hook timeout Windows)
         self.on_load_progress("Apertura stream audio...")
@@ -330,53 +502,10 @@ class STTEngine:
             channels=AUDIO_CHANNELS,
             rate=AUDIO_RATE,
             input=True,
-            input_device_index=self.device_index,
+            input_device_index=device_index,
             frames_per_buffer=AUDIO_CHUNK,
         )
         self.on_load_progress("Pronto")
-
-    def _load_whisper(self) -> None:
-        """Scarica (se necessario) e carica modello Whisper."""
-        from faster_whisper import WhisperModel
-        models_dir = get_models_dir()
-        models_dir.mkdir(exist_ok=True)
-        local_path = find_whisper_model(self.model_name)
-        size = ENGINE_INFO[self.engine_type]["size"]
-
-        if local_path:
-            self.on_load_progress(f"Caricamento Whisper ({size})...")
-            log.info("Caricamento Whisper da: %s", local_path)
-            self.model = WhisperModel(
-                local_path,
-                device="auto",
-                compute_type="auto",
-                num_workers=1,
-            )
-        else:
-            if not self.allow_internet:
-                raise FileNotFoundError(
-                    f"Modello Whisper '{self.model_name}' non trovato. "
-                    "Seleziona modalita' ONLINE per il download.")
-            self.on_load_progress(f"Download Whisper ({size})...")
-            log.info("Download + caricamento Whisper '%s'...",
-                     self.model_name)
-            self.model = WhisperModel(
-                self.model_name,
-                device="auto",
-                compute_type="auto",
-                num_workers=1,
-                download_root=str(models_dir),
-            )
-        log.info("Modello Whisper caricato")
-
-        # Fix mel bins per turbo (deve essere 128, non 80)
-        if self.engine_type == "whisper_turbo":
-            mel_bins = self.model.feature_extractor.mel_filters.shape[0]
-            if mel_bins != 128:
-                from faster_whisper.feature_extractor import FeatureExtractor
-                self.model.feature_extractor = FeatureExtractor(
-                    feature_size=128)
-                log.info("Mel bins corretto da %d a 128 per turbo", mel_bins)
 
     def _load_vosk(self) -> None:
         """Scarica (se necessario) e carica modello Vosk."""
@@ -465,8 +594,13 @@ class STTEngine:
         """Trascrive audio usando l'engine selezionato."""
         if self.engine_type in ("whisper_small", "whisper_turbo"):
             return self._transcribe_whisper(audio_float)
+        if not has_speech(audio_float):
+            return ""
         if self.engine_type == "vosk":
             return self._transcribe_vosk(audio_float)
+        if self.engine_type == "parakeet":
+            parts = (text for _, _, text in transcribe_parakeet(self.model, audio_float))
+            return " ".join(p for p in parts if p)
         return ""
 
     def _transcribe_whisper(self, audio_float: np.ndarray) -> str:
@@ -529,8 +663,8 @@ class STTEngine:
         return " ".join(final).strip()
 
     def _paste_text(self, text: str) -> None:
-        """Copia in clipboard e incolla con Ctrl+V + Enter."""
-        pyperclip.copy(text)
+        """Copia in clipboard e incolla con Ctrl+V, poi Enter o, senza invio, uno spazio."""
+        pyperclip.copy(text if self.auto_enter else text + " ")
         self._pasting = True
         try:
             ctrl = keyboard.Key.ctrl_l
@@ -540,9 +674,10 @@ class STTEngine:
             self.keyboard_controller.release(v_key)
             self.keyboard_controller.release(ctrl)
             time.sleep(0.05)
-            self.keyboard_controller.press(keyboard.Key.enter)
-            self.keyboard_controller.release(keyboard.Key.enter)
-            time.sleep(0.05)
+            if self.auto_enter:
+                self.keyboard_controller.press(keyboard.Key.enter)
+                self.keyboard_controller.release(keyboard.Key.enter)
+                time.sleep(0.05)
         finally:
             self._pasting = False
 

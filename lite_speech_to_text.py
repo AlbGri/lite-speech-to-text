@@ -12,15 +12,18 @@ from pathlib import Path
 from PyQt6.QtCore import Qt, pyqtSignal, QObject
 from PyQt6.QtGui import QAction, QColor, QIcon, QPainter, QPixmap
 from PyQt6.QtWidgets import (
-    QApplication, QComboBox, QDialog, QGroupBox, QHBoxLayout,
-    QMessageBox, QPushButton, QRadioButton, QSystemTrayIcon, QMenu,
-    QVBoxLayout, QProgressDialog,
+    QApplication, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
+    QGroupBox, QHBoxLayout, QLabel, QMessageBox, QPushButton, QRadioButton, QSystemTrayIcon,
+    QMenu, QVBoxLayout, QProgressDialog,
 )
 from pynput import keyboard
 
 from stt_core import (
     SUPPORTED_LANGUAGES, ENGINE_INFO, MIC_TEST_THRESHOLD,
     STTEngine, get_microphones, test_microphone, get_available_engines,
+)
+from trascrivi_file import (
+    FILE_ENGINES, TranscriptionCancelled, format_transcript, transcribe_file,
 )
 
 logging.basicConfig(level=logging.INFO, format="%(message)s")
@@ -87,6 +90,52 @@ class ModelLoaderSignals(QObject):
     finished = pyqtSignal()
     error = pyqtSignal(str)
     progress = pyqtSignal(str)
+
+
+class FileJobSignals(QObject):
+    """Segnali thread-safe per la trascrizione di un file."""
+    progress = pyqtSignal(str, int)
+    finished = pyqtSignal(str)
+    error = pyqtSignal(str)
+    cancelled = pyqtSignal()
+
+
+# --- Finestra Trascrivi file ---
+
+class FileOptionsDialog(QDialog):
+    """Scelta di motore e lingua per la trascrizione di un file."""
+
+    def __init__(self, file_name: str, allow_internet: bool) -> None:
+        super().__init__()
+        self.setWindowTitle("Lite Speech-to-Text - Trascrivi file")
+        self.setMinimumWidth(420)
+        layout = QFormLayout(self)
+
+        self.engine_combo = QComboBox()
+        available = get_available_engines(allow_internet)
+        for engine_type in FILE_ENGINES:
+            if available[engine_type]:
+                info = ENGINE_INFO[engine_type]
+                self.engine_combo.addItem(f"{info['name']} ({info['device']})", engine_type)
+        self.lang_combo = QComboBox()
+        self.lang_combo.addItem("Riconoscimento automatico", None)
+        for code, name in SUPPORTED_LANGUAGES.items():
+            self.lang_combo.addItem(f"{name} ({code})", code)
+        self.engine_combo.currentIndexChanged.connect(self._update_language)
+
+        layout.addRow("File:", QLabel(file_name))
+        layout.addRow("Engine:", self.engine_combo)
+        layout.addRow("Lingua:", self.lang_combo)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addRow(buttons)
+        self._update_language()
+
+    def _update_language(self) -> None:
+        # Parakeet riconosce la lingua da solo e non accetta una scelta
+        self.lang_combo.setEnabled(self.engine_combo.currentData() != "parakeet")
 
 
 # --- Finestra Impostazioni ---
@@ -210,7 +259,9 @@ class SettingsDialog(QDialog):
     def _apply_config(self, config: dict) -> None:
         if config.get("allow_internet"):
             self.online_radio.setChecked(True)
-        idx = self.mic_combo.findData(config.get("device_index"))
+        idx = self.mic_combo.findText(config.get("device_name") or "")
+        if idx < 0:
+            idx = self.mic_combo.findData(config.get("device_index"))
         if idx >= 0:
             self.mic_combo.setCurrentIndex(idx)
         idx = self.lang_combo.findData(config.get("lang_code"))
@@ -230,7 +281,7 @@ class SettingsDialog(QDialog):
             return
         self.result_config = {
             "allow_internet": self.online_radio.isChecked(),
-            "device_index": self.mic_combo.currentData(),
+            "device_name": self.mic_combo.currentText(),
             "lang_code": self.lang_combo.currentData(),
             "engine_type": self.engine_combo.currentData(),
         }
@@ -247,6 +298,8 @@ class TrayApp(QObject):
         self.engine: STTEngine | None = None
         self.listener: keyboard.Listener | None = None
         self._loader: threading.Thread | None = None
+        self._file_job_running = False
+        self._status = ("loading", "Avvio...")
 
         # Bridge segnali thread-safe
         self._bridge = SignalBridge()
@@ -271,6 +324,17 @@ class TrayApp(QObject):
         self.status_action.setEnabled(False)
         self._menu.addAction(self.status_action)
         self._menu.addSeparator()
+        self.pause_action = QAction("Sospendi dettatura", self._menu, checkable=True)
+        self.pause_action.toggled.connect(lambda: self._set_status(*self._status))
+        self._menu.addAction(self.pause_action)
+        self.enter_action = QAction("Invio automatico", self._menu, checkable=True)
+        self.enter_action.setChecked((load_config() or {}).get("auto_enter", True))
+        self.enter_action.toggled.connect(self._toggle_auto_enter)
+        self._menu.addAction(self.enter_action)
+        self._menu.addSeparator()
+        self.file_action = QAction("Trascrivi file...", self._menu)
+        self.file_action.triggered.connect(self._transcribe_file)
+        self._menu.addAction(self.file_action)
         settings_action = QAction("Impostazioni...", self._menu)
         settings_action.triggered.connect(self._show_settings)
         self._menu.addAction(settings_action)
@@ -292,10 +356,103 @@ class TrayApp(QObject):
         config = load_config()
         dialog = SettingsDialog(config=config)
         if dialog.exec() == QDialog.DialogCode.Accepted and dialog.result_config:
-            save_config(dialog.result_config)
-            self._start_engine(dialog.result_config)
+            # Le scelte fatte dal menu (es. auto_enter) non sono nel dialogo: si conservano
+            new_config = {**(config or {}), **dialog.result_config}
+            new_config["auto_enter"] = self.enter_action.isChecked()
+            save_config(new_config)
+            self._start_engine(new_config)
         elif first_run:
             self._quit()
+
+    def _toggle_auto_enter(self, checked: bool) -> None:
+        config = load_config()
+        if config:
+            config["auto_enter"] = checked
+            save_config(config)
+        if self.engine:
+            self.engine.auto_enter = checked
+
+    def _transcribe_file(self) -> None:
+        source, _ = QFileDialog.getOpenFileName(
+            None, "Trascrivi file", "",
+            "Audio e video (*.m4a *.mp3 *.wav *.ogg *.opus *.flac *.aac *.wma "
+            "*.mp4 *.mkv *.mov *.avi *.webm);;Tutti i file (*)")
+        if not source:
+            return
+        source_path = Path(source)
+        allow_internet = (load_config() or {}).get("allow_internet", False)
+        options = FileOptionsDialog(source_path.name, allow_internet)
+        if options.engine_combo.count() == 0:
+            QMessageBox.warning(None, "Trascrivi file", "Nessun engine disponibile per i file.")
+            return
+        if options.exec() != QDialog.DialogCode.Accepted:
+            return
+        output, _ = QFileDialog.getSaveFileName(
+            None, "Salva trascrizione", str(source_path.with_suffix(".txt")),
+            "Testo (*.txt)")
+        if not output:
+            return
+
+        engine_type = options.engine_combo.currentData()
+        lang_code = options.lang_combo.currentData()
+        cancel = threading.Event()
+        self._file_progress = QProgressDialog(
+            "Lettura del file...", "Annulla", 0, 100)
+        self._file_progress.setWindowTitle(f"Trascrizione di {source_path.name}")
+        self._file_progress.setMinimumWidth(420)
+        self._file_progress.setMinimumDuration(0)
+        self._file_progress.setAutoClose(False)
+        self._file_progress.setAutoReset(False)
+        self._file_progress.canceled.connect(cancel.set)
+        self._file_progress.show()
+        self.file_action.setEnabled(False)
+        self._file_job_running = True
+
+        self._file_signals = FileJobSignals()
+        self._file_signals.progress.connect(self._on_file_progress)
+        self._file_signals.finished.connect(self._on_file_done)
+        self._file_signals.error.connect(self._on_file_error)
+        self._file_signals.cancelled.connect(self._on_file_cancelled)
+
+        def _job() -> None:
+            try:
+                parts = transcribe_file(
+                    source_path, engine_type, lang_code, allow_internet,
+                    on_progress=lambda m, f: self._file_signals.progress.emit(m, int(f * 100)),
+                    cancel=cancel)
+                Path(output).write_text(format_transcript(parts), encoding="utf-8")
+                self._file_signals.finished.emit(output)
+            except TranscriptionCancelled:
+                self._file_signals.cancelled.emit()
+            except Exception as e:
+                log.error("Errore trascrizione file: %s", e)
+                self._file_signals.error.emit(str(e))
+
+        threading.Thread(target=_job, daemon=True).start()
+
+    def _on_file_progress(self, message: str, percent: int) -> None:
+        if not self._file_progress.wasCanceled():
+            self._file_progress.setLabelText(message)
+            self._file_progress.setValue(percent)
+
+    def _end_file_job(self) -> None:
+        self._file_progress.close()
+        self.file_action.setEnabled(True)
+        self._file_job_running = False
+
+    def _on_file_done(self, output: str) -> None:
+        self._end_file_job()
+        self.tray.showMessage(
+            "Trascrizione salvata", output, QSystemTrayIcon.MessageIcon.Information, 5000)
+
+    def _on_file_error(self, error: str) -> None:
+        self._end_file_job()
+        QMessageBox.critical(None, "Errore trascrizione", error)
+
+    def _on_file_cancelled(self) -> None:
+        self._end_file_job()
+        self.tray.showMessage(
+            "Trascrizione annullata", "", QSystemTrayIcon.MessageIcon.Information, 3000)
 
     def _start_engine(self, config: dict) -> None:
         # Ferma engine precedente
@@ -371,7 +528,8 @@ class TrayApp(QObject):
             self.listener = None
 
     def _on_key_press(self, key) -> bool:
-        if not self.engine or self.engine._pasting:
+        if (not self.engine or self.engine._pasting or self._file_job_running
+                or self.pause_action.isChecked()):
             return True
         try:
             if key == keyboard.Key.ctrl_l:
@@ -417,6 +575,9 @@ class TrayApp(QObject):
         )
 
     def _set_status(self, icon_key: str, label: str) -> None:
+        self._status = (icon_key, label)
+        if self.pause_action.isChecked():
+            icon_key, label = "loading", "Sospesa"
         if icon_key in self.icons:
             self.tray.setIcon(self.icons[icon_key])
         self.status_action.setText(f"Stato: {label}")
