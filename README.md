@@ -11,13 +11,19 @@ Applicazione system tray: tieni premuto **CTRL sinistro** per registrare, rilasc
 | Engine | Device | Accuratezza | Dettatura di 12 s | File di 15 min |
 |--------|--------|-------------|-------------------|----------------|
 | Whisper Turbo | GPU CUDA | La migliore nelle prove | 2,2 s | 79 s |
+| Whisper Turbo | CPU | La stessa | non adatto, circa 30 s per frase (stima) | circa 15 min (3 min in 178 s) |
 | Parakeet | CPU | Buona con voce chiara; con rumore perde frasi e a tratti passa all'inglese | 1,7 s | 141 s |
-| Whisper Small | GPU CUDA | Inferiore a Turbo | 1,8 s | non misurato |
 | Vosk | CPU | La più bassa: modello piccolo, senza punteggiatura | 2,0 s | non usato per i file |
 
-Nella dettatura i tempi dei quattro motori sono vicini, quindi la scelta dipende dall'accuratezza: con una scheda NVIDIA conviene Whisper Turbo, senza conviene Parakeet. Whisper Turbo è il modello large-v3-turbo; Parakeet è parakeet-tdt-0.6b-v3 in versione int8 e riconosce la lingua da solo.
+Nella dettatura i tempi dei tre motori sono vicini, quindi la scelta dipende dall'accuratezza: con una scheda NVIDIA conviene Whisper Turbo, senza conviene Parakeet. Per i file Whisper Turbo resta il più accurato anche senza scheda NVIDIA, e sul processore impiega circa quanto dura l'audio. Whisper Turbo è il modello large-v3-turbo; Parakeet è parakeet-tdt-0.6b-v3 in versione int8 e riconosce la lingua da solo.
 
-Tempi misurati su una GTX 1050 Ti da 4 GB e una CPU a 8 thread, con audio registrato in un ambiente rumoroso e caricamento del modello escluso.
+Tempi misurati su una GTX 1050 Ti da 4 GB e un Ryzen 5 1600 (l'app usa 6 thread), con audio registrato in un ambiente rumoroso e caricamento del modello escluso.
+
+## Eseguibile per Windows
+
+Dalla pagina [Releases](https://github.com/AlbGri/lite-speech-to-text/releases) si scarica `LiteSpeechToText-v1.1.0-windows.zip`, si estrae in una cartella e si avvia `LiteSpeechToText.exe`. Non serve installare Python né scaricare altro, perché dentro ci sono Parakeet e i modelli per separare le voci, e l'app non si collega a internet.
+
+L'eseguibile gira sul processore e funziona su qualunque PC Windows a 64 bit. Detta con Parakeet. Per i file offre anche Whisper Turbo, più accurato sulle registrazioni rumorose e lento quanto la durata dell'audio: si aggiunge scaricando `LiteSpeechToText-v1.1.0-whisper-turbo.zip` ed estraendolo nella cartella di `LiteSpeechToText.exe`. Vosk, il download dei modelli e la scheda video NVIDIA restano alla versione da sorgente.
 
 ## Lingue supportate
 
@@ -34,7 +40,7 @@ pip install -r requirements.txt
 ### Requisiti di sistema
 
 - **Vosk e Parakeet (CPU)**: qualsiasi CPU
-- **Whisper (GPU)**: scheda NVIDIA con un driver recente. Le librerie CUDA arrivano con i pacchetti `nvidia-cublas-cu12` e `nvidia-cudnn-cu12` di `requirements.txt` e non serve installare il CUDA Toolkit. Restano alla versione 12 perché la 13 non supporta le schede Pascal (GTX 10xx)
+- **Whisper Turbo**: scheda NVIDIA con un driver recente. Le librerie CUDA arrivano con i pacchetti `nvidia-cublas-cu12` e `nvidia-cudnn-cu12` di `requirements.txt` e non serve installare il CUDA Toolkit. Restano alla versione 12 perché la 13 non supporta le schede Pascal (GTX 10xx). Senza scheda NVIDIA gira sul processore, adatto solo ai file
 
 ### Modelli
 
@@ -43,16 +49,16 @@ Tutti i modelli vanno nella cartella `models/`:
 ```
 lite-speech-to-text/
   models/
-    vosk-model-small-it-0.22/                 <-- Vosk (download automatico)
-    models--Systran--faster-whisper-small/    <-- Whisper (download automatico)
-    parakeet-tdt-0.6b-v3-int8/                <-- Parakeet (a mano)
-    sherpa-onnx-pyannote-segmentation-3-0/    <-- separazione delle voci (a mano)
-    nemo_en_titanet_small.onnx                <-- separazione delle voci (a mano)
+    vosk-model-small-it-0.22/                                 <-- Vosk (download automatico)
+    models--mobiuslabsgmbh--faster-whisper-large-v3-turbo/    <-- Whisper (download automatico)
+    parakeet-tdt-0.6b-v3-int8/                                <-- Parakeet (a mano)
+    sherpa-onnx-pyannote-segmentation-3-0/                    <-- separazione delle voci (a mano)
+    nemo_en_titanet_small.onnx                                <-- separazione delle voci (a mano)
 ```
 
 **Download automatico**: selezionare modalità ONLINE nelle impostazioni al primo avvio. Whisper e Vosk vengono scaricati in `models/`, con una finestra che mostra l'avanzamento.
 
-**Download manuale**: Vosk da [alphacephei.com/vosk/models](https://alphacephei.com/vosk/models), Whisper da [HuggingFace](https://huggingface.co/Systran). Parakeet e i modelli per separare le voci vengono dalle release di [k2-fsa/sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx/releases) e si scaricano solo a mano.
+**Download manuale**: Vosk da [alphacephei.com/vosk/models](https://alphacephei.com/vosk/models), Whisper Turbo da [HuggingFace](https://huggingface.co/mobiuslabsgmbh/faster-whisper-large-v3-turbo). Parakeet e i modelli per separare le voci vengono dalle release di [k2-fsa/sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx/releases) e si scaricano solo a mano.
 
 - Parakeet: release `asr-models`, archivio `sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2` (sha256 `1495e91b59d7fc53ddca91f3431758ec99f8fa253fdb0e1e851be0f72b14b0f9`). Bastano `encoder.int8.onnx`, `decoder.int8.onnx`, `joiner.int8.onnx` e `tokens.txt`, da mettere in `models/parakeet-tdt-0.6b-v3-int8/`
 - Separazione delle voci: dalla release `speaker-segmentation-models` l'archivio `sherpa-onnx-pyannote-segmentation-3-0.tar.bz2`, da estrarre in `models/`; dalla release `speaker-recongition-models` (il refuso è nel nome della release) il file `nemo_en_titanet_small.onnx`, da mettere in `models/`
@@ -77,7 +83,7 @@ L'applicazione parte nel system tray (icona accanto all'orologio). Al primo avvi
 - Verde: pronto
 - Rosso: registrazione in corso
 - Giallo: elaborazione in corso
-- Grigio: caricamento del modello, errore o dettatura sospesa
+- Grigio: la dettatura non è attiva (caricamento del modello, errore, dettatura sospesa, nessun microfono, trascrizione di un file in corso)
 
 ## Trascrizione di file
 
@@ -91,7 +97,7 @@ Da riga di comando:
 python trascrivi_file.py riunione.m4a --lingua it --persone 2 -o riunione.txt
 ```
 
-`--engine` sceglie fra `whisper_turbo` (predefinito), `whisper_small` e `parakeet`. Senza `-o` il testo va in un `.txt` accanto al file, e un `.txt` che esiste già non viene sovrascritto.
+`--engine` sceglie fra `whisper_turbo` (predefinito) e `parakeet`. Senza `-o` il testo va in un `.txt` accanto al file, e un `.txt` che esiste già non viene sovrascritto.
 
 ### Separazione delle voci
 
@@ -113,18 +119,18 @@ pip install pyinstaller
 pyinstaller LiteSpeechToText.spec --noconfirm
 ```
 
-L'eseguibile viene creato in `dist/LiteSpeechToText/`. I modelli vanno nella cartella `models/` accanto all'exe:
+L'eseguibile viene creato in `dist/LiteSpeechToText/`, senza Vosk e senza le librerie CUDA. I modelli vanno nella cartella `models/` accanto all'exe e si distribuiscono in due zip, perché insieme supererebbero i 2 GB che GitHub accetta per un file:
 
-```powershell
-Copy-Item -Recurse -Force models dist\LiteSpeechToText\
-```
-
-Distribuzione:
-
-```powershell
-Compress-Archive -Path "dist\LiteSpeechToText\*" -DestinationPath "LiteSpeechToText-v1.0.0-windows.zip"
-```
+- `LiteSpeechToText-v<VERSIONE>-windows.zip`: il contenuto di `dist/LiteSpeechToText/`, con in `models/` la cartella `parakeet-tdt-0.6b-v3-int8/`, `nemo_en_titanet_small.onnx` con la licenza Apache 2.0 e `sherpa-onnx-pyannote-segmentation-3-0/` (bastano `model.onnx`, `LICENSE` e `README.md`)
+- `LiteSpeechToText-v<VERSIONE>-whisper-turbo.zip`: `models/faster-whisper-large-v3-turbo/`, con i file dello snapshot di HuggingFace (`model.bin`, `config.json`, `preprocessor_config.json`, `tokenizer.json`, `vocabulary.json`) e la licenza MIT
 
 ## Licenza
 
-[AGPL-3.0](LICENSE)
+Il codice è distribuito con licenza [AGPL-3.0](LICENSE).
+
+I modelli inclusi negli zip dell'eseguibile hanno le loro licenze, copiate accanto ai file:
+
+- Parakeet TDT 0.6B v3 di NVIDIA, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), convertito per sherpa-onnx dal progetto k2-fsa
+- TitaNet small di NVIDIA (NeMo), Apache 2.0
+- pyannote segmentation 3.0 del CNRS, MIT, convertito per sherpa-onnx dal progetto k2-fsa
+- Whisper large-v3-turbo di OpenAI, MIT, convertito per CTranslate2 da Mobius Labs
