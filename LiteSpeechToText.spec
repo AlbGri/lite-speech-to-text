@@ -2,10 +2,12 @@
 # PyInstaller spec per Lite Speech-to-Text
 # Build: pyinstaller LiteSpeechToText.spec --noconfirm
 # Nota: i modelli vanno nella cartella models/ accanto all'exe
+# L'exe gira sul processore (Parakeet, Whisper Turbo per i file): fuori Vosk e le DLL CUDA (2 GB)
 
 import os
-import sys
 from pathlib import Path
+
+from PyInstaller.utils.hooks import collect_all
 
 conda_env = os.environ.get("CONDA_PREFIX", "")
 
@@ -18,23 +20,24 @@ if conda_env:
         if dll_path.exists():
             binaries.append((str(dll_path), "."))
 
-# DLL native di vosk
-import vosk as _vosk
-_vosk_dir = os.path.dirname(_vosk.__file__)
-for _dll in ("libvosk.dll", "libgcc_s_seh-1.dll", "libstdc++-6.dll", "libwinpthread-1.dll"):
-    _dll_path = os.path.join(_vosk_dir, _dll)
-    if os.path.exists(_dll_path):
-        binaries.append((_dll_path, "vosk"))
+# Modello VAD di faster-whisper, usato prima di Parakeet
+import faster_whisper as _faster_whisper
+datas = [(os.path.join(os.path.dirname(_faster_whisper.__file__), "assets",
+                       "silero_vad_v6.onnx"), "faster_whisper/assets")]
 
-# onnxruntime: raccolta completa (DLL native + dati, richiesto da VAD filter)
-from PyInstaller.utils.hooks import collect_all
-ort_datas, ort_binaries, ort_hiddenimports = collect_all("onnxruntime")
+# onnxruntime (VAD) e sherpa_onnx (Parakeet, separazione delle voci): DLL native e dati
+hiddenimports = []
+for _package in ("onnxruntime", "sherpa_onnx"):
+    _datas, _binaries, _hiddenimports = collect_all(_package)
+    datas += _datas
+    binaries += _binaries
+    hiddenimports += _hiddenimports
 
 a = Analysis(
-    ["lite_speech_to_text.py", "stt_core.py"],
+    ["lite_speech_to_text.py"],
     pathex=[],
-    binaries=binaries + ort_binaries,
-    datas=ort_datas,
+    binaries=binaries,
+    datas=datas,
     hiddenimports=[
         "pyaudio",
         "numpy",
@@ -42,19 +45,23 @@ a = Analysis(
         "pynput.keyboard",
         "pynput.keyboard._win32",
         "pyperclip",
-        "vosk",
         "stt_core",
+        "trascrivi_file",
+        "av",
+        "sherpa_onnx",
         "PyQt6",
         "PyQt6.QtCore",
         "PyQt6.QtGui",
         "PyQt6.QtWidgets",
         "faster_whisper",
         "ctranslate2",
-    ] + ort_hiddenimports,
+    ] + hiddenimports,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
     excludes=[
+        "vosk",
+        "nvidia",
         "matplotlib",
         "PIL",
         "pandas",

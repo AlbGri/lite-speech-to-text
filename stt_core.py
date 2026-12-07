@@ -62,14 +62,10 @@ VOSK_MODEL_URLS = {
     "pt": "https://alphacephei.com/vosk/models/vosk-model-small-pt-0.3.zip",
 }
 
+# L'exe ha Parakeet e, se si aggiunge il modello, Turbo per i file: niente download
+EXE = getattr(sys, "frozen", False)
+
 ENGINE_INFO = {
-    "whisper_small": {
-        "name": "WHISPER SMALL",
-        "model": "small",
-        "size": "~460 MB",
-        "desc": "GPU, meno accurato di Turbo",
-        "device": "GPU CUDA",
-    },
     "whisper_turbo": {
         "name": "WHISPER TURBO",
         "model": "large-v3-turbo",
@@ -88,10 +84,12 @@ ENGINE_INFO = {
         "name": "PARAKEET",
         "model": None,
         "size": "~650 MB",
-        "desc": "CPU, il migliore senza GPU, con punteggiatura",
+        "desc": "CPU, veloce, con punteggiatura",
         "device": "CPU",
     },
 }
+if EXE:
+    ENGINE_INFO["whisper_turbo"].update(desc="CPU, il più accurato, lento", device="CPU")
 
 PARAKEET_DIR = "parakeet-tdt-0.6b-v3-int8"
 PARAKEET_FILES = ("encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt")
@@ -103,7 +101,7 @@ SILENCE_WINDOW = 1600  # un decimo di secondo a 16 kHz
 
 def get_base_dir() -> Path:
     """Directory base del progetto (o dell'exe se frozen)."""
-    if getattr(sys, "frozen", False):
+    if EXE:
         return Path(sys.executable).resolve().parent
     return Path(__file__).resolve().parent
 
@@ -331,16 +329,18 @@ def get_available_engines(allow_internet: bool) -> dict[str, bool]:
     except ImportError:
         has_sherpa = False
     return {
-        "whisper_small": has_whisper and (
-            find_whisper_model("small") is not None or allow_internet),
         "whisper_turbo": has_whisper and (
             find_whisper_model("large-v3-turbo") is not None
-            or allow_internet),
-        "vosk": check_vosk_lib() and (
+            or (allow_internet and not EXE)),
+        "vosk": not EXE and check_vosk_lib() and (
             any(find_vosk_model(lc) for lc in SUPPORTED_LANGUAGES)
             or allow_internet),
         "parakeet": has_sherpa and find_parakeet_model() is not None,
     }
+
+
+# L'exe non ha le DLL CUDA: con "auto" ctranslate2 sceglierebbe la scheda NVIDIA e si fermerebbe
+WHISPER_DEVICE = "cpu" if EXE else "auto"
 
 
 def load_whisper(engine_type: str, allow_internet: bool,
@@ -348,7 +348,7 @@ def load_whisper(engine_type: str, allow_internet: bool,
     """Scarica (se necessario e permesso) e carica un modello Whisper.
 
     Args:
-        engine_type: "whisper_small" o "whisper_turbo".
+        engine_type: "whisper_turbo".
         allow_internet: Se False, il modello deve essere già in models/.
         on_progress: Riceve i messaggi di avanzamento.
 
@@ -365,7 +365,7 @@ def load_whisper(engine_type: str, allow_internet: bool,
     if local_path:
         on_progress(f"Caricamento Whisper ({size})...")
         log.info("Caricamento Whisper da: %s", local_path)
-        model = WhisperModel(local_path, device="auto", compute_type="auto", num_workers=1)
+        model = WhisperModel(local_path, device=WHISPER_DEVICE, compute_type="auto", num_workers=1)
     else:
         if not allow_internet:
             raise FileNotFoundError(
@@ -373,7 +373,7 @@ def load_whisper(engine_type: str, allow_internet: bool,
                 "Seleziona modalità ONLINE per il download.")
         on_progress(f"Download Whisper ({size})...")
         log.info("Download + caricamento Whisper '%s'...", model_name)
-        model = WhisperModel(model_name, device="auto", compute_type="auto",
+        model = WhisperModel(model_name, device=WHISPER_DEVICE, compute_type="auto",
                              num_workers=1, download_root=str(models_dir))
     log.info("Modello Whisper caricato")
 
@@ -492,7 +492,7 @@ class STTEngine:
     def load_model(self) -> None:
         """Carica il modello STT selezionato e apre lo stream audio."""
         device_index = find_microphone(self.config)
-        if self.engine_type in ("whisper_small", "whisper_turbo"):
+        if self.engine_type == "whisper_turbo":
             self.model = load_whisper(
                 self.engine_type, self.allow_internet, self.on_load_progress)
         elif self.engine_type == "vosk":
@@ -599,7 +599,7 @@ class STTEngine:
 
     def _transcribe(self, audio_float: np.ndarray) -> str:
         """Trascrive audio usando l'engine selezionato."""
-        if self.engine_type in ("whisper_small", "whisper_turbo"):
+        if self.engine_type == "whisper_turbo":
             return self._transcribe_whisper(audio_float)
         if not has_speech(audio_float):
             return ""
@@ -612,7 +612,6 @@ class STTEngine:
 
     def _transcribe_whisper(self, audio_float: np.ndarray) -> str:
         """Trascrizione con Whisper."""
-        beam = 5 if self.engine_type == "whisper_turbo" else 1
         try:
             import onnxruntime  # noqa: F401
             use_vad = True
@@ -621,7 +620,7 @@ class STTEngine:
         segments, _ = self.model.transcribe(
             audio_float,
             language=self.lang_code,
-            beam_size=beam,
+            beam_size=5,
             temperature=0.0,
             vad_filter=use_vad,
             condition_on_previous_text=False,

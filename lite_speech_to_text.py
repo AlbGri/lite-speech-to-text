@@ -10,17 +10,17 @@ import sys
 import threading
 from pathlib import Path
 
-from PyQt6.QtCore import Qt, pyqtSignal, QObject
+from PyQt6.QtCore import Qt, pyqtSignal, QObject, QTimer
 from PyQt6.QtGui import QAction, QColor, QIcon, QPainter, QPixmap
 from PyQt6.QtWidgets import (
     QApplication, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
     QGroupBox, QHBoxLayout, QLabel, QMessageBox, QPushButton, QRadioButton, QSystemTrayIcon,
-    QMenu, QVBoxLayout, QProgressDialog, QSpinBox,
+    QMenu, QVBoxLayout, QProgressDialog, QSpinBox, QWidget,
 )
 from pynput import keyboard
 
 from stt_core import (
-    SUPPORTED_LANGUAGES, ENGINE_INFO, MIC_TEST_THRESHOLD,
+    EXE, SUPPORTED_LANGUAGES, ENGINE_INFO, MIC_TEST_THRESHOLD,
     STTEngine, get_microphones, test_microphone, get_available_engines,
 )
 from trascrivi_file import (
@@ -36,7 +36,7 @@ CONFIG_FILE = "config.json"
 
 def get_base_dir() -> Path:
     """Directory base del progetto (o dell'exe se frozen)."""
-    if getattr(sys, "frozen", False):
+    if EXE:
         return Path(sys.executable).resolve().parent
     return Path(__file__).resolve().parent
 
@@ -72,6 +72,43 @@ def create_icon(color: str) -> QIcon:
     painter.drawEllipse(4, 4, size - 8, size - 8)
     painter.end()
     return QIcon(pixmap)
+
+
+class Toast(QWidget):
+    """Avviso in basso a destra, al posto delle notifiche di Windows che si possono spegnere.
+
+    Non prende il focus: la dettatura incolla nella finestra attiva.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(None, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint
+                         | Qt.WindowType.WindowStaysOnTopHint
+                         | Qt.WindowType.WindowDoesNotAcceptFocus)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.setFixedWidth(360)
+        self.setStyleSheet(
+            "QWidget { background: #263238; color: #ECEFF1; }"
+            "QLabel#title { font-weight: bold; }")
+        layout = QVBoxLayout(self)
+        self.title = QLabel(objectName="title")
+        self.text = QLabel(wordWrap=True)
+        layout.addWidget(self.title)
+        layout.addWidget(self.text)
+        self.timer = QTimer(self, singleShot=True, timeout=self.hide)
+
+    def show_message(self, title: str, text: str, milliseconds: int) -> None:
+        """Mostra l'avviso; uno nuovo sostituisce il precedente."""
+        self.title.setText(title)
+        self.text.setText(text)
+        self.text.setVisible(bool(text))
+        self.adjustSize()
+        area = QApplication.primaryScreen().availableGeometry()
+        self.move(area.right() - self.width() - 16, area.bottom() - self.height() - 16)
+        self.show()
+        self.timer.start(milliseconds)
+
+    def mousePressEvent(self, event) -> None:
+        self.hide()
 
 
 # --- Thread-safe bridge per segnali dal worker thread alla UI ---
@@ -118,7 +155,7 @@ class FileOptionsDialog(QDialog):
         for engine_type in FILE_ENGINES:
             if available[engine_type]:
                 info = ENGINE_INFO[engine_type]
-                self.engine_combo.addItem(f"{info['name']} ({info['device']})", engine_type)
+                self.engine_combo.addItem(f"{info['name']} - {info['desc']}", engine_type)
         self.lang_combo = QComboBox()
         self.lang_combo.addItem("Riconoscimento automatico", None)
         for code, name in SUPPORTED_LANGUAGES.items():
@@ -212,8 +249,20 @@ class SettingsDialog(QDialog):
         btn_layout.addWidget(cancel_btn)
         layout.addLayout(btn_layout)
 
+        # Nell'exe non si scarica niente e si detta solo con Parakeet, che riconosce la lingua
+        for group in (conn_group, lang_group):
+            group.setVisible(not EXE)
+
         # Popola
         self._load_microphones()
+        if not self._devices:
+            self.mic_combo.hide()
+            self.mic_test_btn.hide()
+            no_mic = QLabel(
+                "Nessun microfono: la dettatura resta spenta, "
+                "i file si trascrivono dal menu dell'icona.")
+            no_mic.setWordWrap(True)
+            mic_layout.addWidget(no_mic)
         self.offline_radio.toggled.connect(self._update_engines)
         self._update_engines()
 
@@ -232,7 +281,8 @@ class SettingsDialog(QDialog):
         current = self.engine_combo.currentData()
         self.engine_combo.clear()
         for engine_type, is_available in available.items():
-            if is_available:
+            # Nell'exe Turbo gira sul processore: circa 30 s per frase, solo per i file
+            if is_available and not (EXE and engine_type == "whisper_turbo"):
                 info = ENGINE_INFO[engine_type]
                 self.engine_combo.addItem(
                     f"{info['name']} - {info['desc']}", engine_type)
@@ -354,10 +404,12 @@ class TrayApp(QObject):
         self._menu.addAction(quit_action)
         self.tray.setContextMenu(self._menu)
         self.tray.show()
+        self.toast = Toast()
 
         # Avvio
         config = load_config()
-        if config:
+        # Un motore tolto in una versione nuova (Whisper Small) va riscelto
+        if config and config.get("engine_type") in ENGINE_INFO:
             self._start_engine(config)
         else:
             self._show_settings(first_run=True)
@@ -371,6 +423,14 @@ class TrayApp(QObject):
             new_config["auto_enter"] = self.enter_action.isChecked()
             save_config(new_config)
             self._start_engine(new_config)
+            if first_run:
+                use = ("CTRL sinistro per dettare, clic destro sull'icona per trascrivere un file."
+                       if new_config["device_name"]
+                       else "Clic destro sull'icona per trascrivere un file.")
+                self.toast.show_message(
+                    "Lite Speech-to-Text",
+                    "L'app è nelle icone accanto all'orologio (se non la vedi, sotto la "
+                    f"freccia ^). {use}", 15000)
         elif first_run:
             self._quit()
 
@@ -418,6 +478,7 @@ class TrayApp(QObject):
         self._file_progress.show()
         self.file_action.setEnabled(False)
         self._file_job_running = True
+        self._set_status(*self._status)
 
         self._file_signals = FileJobSignals()
         self._file_signals.progress.connect(self._on_file_progress)
@@ -450,11 +511,11 @@ class TrayApp(QObject):
         self._file_progress.close()
         self.file_action.setEnabled(True)
         self._file_job_running = False
+        self._set_status(*self._status)
 
     def _on_file_done(self, output: str) -> None:
         self._end_file_job()
-        self.tray.showMessage(
-            "Trascrizione salvata", output, QSystemTrayIcon.MessageIcon.Information, 5000)
+        self.toast.show_message("Trascrizione salvata", output, 5000)
 
     def _on_file_error(self, error: str) -> None:
         self._end_file_job()
@@ -462,14 +523,19 @@ class TrayApp(QObject):
 
     def _on_file_cancelled(self) -> None:
         self._end_file_job()
-        self.tray.showMessage(
-            "Trascrizione annullata", "", QSystemTrayIcon.MessageIcon.Information, 3000)
+        self.toast.show_message("Trascrizione annullata", "Nessun testo salvato.", 3000)
 
     def _start_engine(self, config: dict) -> None:
         # Ferma engine precedente
         self._stop_listener()
         if self.engine:
             self.engine.close()
+            self.engine = None
+
+        # Salvate senza microfoni collegati: si trascrivono solo i file
+        if config.get("device_name") == "":
+            self._set_status("loading", "Senza microfono")
+            return
 
         self._set_status("loading", "Caricamento modello...")
 
@@ -519,12 +585,7 @@ class TrayApp(QObject):
         if hasattr(self, "_progress_dialog"):
             self._progress_dialog.close()
         self._set_status("loading", "Errore")
-        self.tray.showMessage(
-            "Errore caricamento",
-            error,
-            QSystemTrayIcon.MessageIcon.Critical,
-            5000,
-        )
+        self.toast.show_message("Errore caricamento", error, 5000)
 
     def _start_listener(self) -> None:
         self.listener = keyboard.Listener(
@@ -570,24 +631,16 @@ class TrayApp(QObject):
 
     def _on_result(self, text: str, elapsed: float) -> None:
         preview = text[:80] + "..." if len(text) > 80 else text
-        self.tray.showMessage(
-            f"Incollato ({elapsed:.1f}s)",
-            preview,
-            QSystemTrayIcon.MessageIcon.Information,
-            3000,
-        )
+        self.toast.show_message(f"Incollato ({elapsed:.1f}s)", preview, 3000)
 
     def _on_error(self, error: str) -> None:
-        self.tray.showMessage(
-            "Errore",
-            error,
-            QSystemTrayIcon.MessageIcon.Warning,
-            5000,
-        )
+        self.toast.show_message("Errore", error, 5000)
 
     def _set_status(self, icon_key: str, label: str) -> None:
         self._status = (icon_key, label)
-        if self.pause_action.isChecked():
+        if self._file_job_running:
+            icon_key, label = "loading", "Trascrizione di un file"
+        elif self.pause_action.isChecked():
             icon_key, label = "loading", "Sospesa"
         if icon_key in self.icons:
             self.tray.setIcon(self.icons[icon_key])
@@ -610,7 +663,7 @@ def main() -> None:
     """Entry point dell'applicazione."""
     # Nell'exe il processo che separa le voci riparte da qui: freeze_support lo devia
     multiprocessing.freeze_support()
-    if getattr(sys, "frozen", False):
+    if EXE:
         os.chdir(Path(sys.executable).resolve().parent)
 
     # Ctrl+C nel terminale chiude l'app (PyQt su Windows non gestisce SIGINT)

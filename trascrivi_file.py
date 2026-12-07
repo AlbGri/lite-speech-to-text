@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Trascrizione di un file audio o video (m4a, mp3, ogg, wav, mp4, ...) in testo con i tempi.
 
-Uso: python trascrivi_file.py FILE [--engine whisper_turbo|whisper_small|parakeet]
+Uso: python trascrivi_file.py FILE [--engine whisper_turbo|parakeet]
      [--lingua it] [--persone N] [-o USCITA.txt]
 """
 
@@ -26,7 +26,7 @@ from stt_core import (
 
 log = logging.getLogger(__name__)
 
-FILE_ENGINES = ("whisper_turbo", "whisper_small", "parakeet")
+FILE_ENGINES = ("whisper_turbo", "parakeet")
 # Separazione delle voci: pyannote trova i cambi di voce, titanet riconosce chi parla
 SEGMENTATION_MODEL = "sherpa-onnx-pyannote-segmentation-3-0/model.onnx"
 EMBEDDING_MODEL = "nemo_en_titanet_small.onnx"
