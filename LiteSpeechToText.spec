@@ -25,6 +25,9 @@ import faster_whisper as _faster_whisper
 datas = [(os.path.join(os.path.dirname(_faster_whisper.__file__), "assets",
                        "silero_vad_v6.onnx"), "faster_whisper/assets")]
 
+# Caratteri del riquadro di avviso, con le licenze OFL che li accompagnano
+datas += [("caratteri-app/*.ttf", "caratteri-app"), ("caratteri-app/OFL-*.txt", "caratteri-app")]
+
 # onnxruntime (VAD) e sherpa_onnx (Parakeet, separazione delle voci): DLL native e dati
 hiddenimports = []
 for _package in ("onnxruntime", "sherpa_onnx"):

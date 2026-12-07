@@ -70,7 +70,7 @@ conda activate speech-to-text
 python lite_speech_to_text.py
 ```
 
-L'applicazione parte nel system tray (icona accanto all'orologio). Al primo avvio si apre la finestra impostazioni per configurare microfono, lingua e engine. Le impostazioni vengono salvate in `config.json`. Il microfono è salvato per nome: se all'avvio non è collegato, l'icona lo segnala e l'app resta aperta.
+L'applicazione parte nel system tray (icona accanto all'orologio). Al primo avvio si apre la finestra impostazioni per configurare microfono, lingua e engine. Le impostazioni vengono salvate in `config.json`. Il microfono è salvato per nome: se all'avvio non è collegato, l'icona lo segnala e l'app resta aperta. All'avvio la dettatura è sospesa e si attiva togliendo la spunta da Sospendi dettatura nel menu.
 
 ### Controlli
 
@@ -134,3 +134,5 @@ I modelli inclusi negli zip dell'eseguibile hanno le loro licenze, copiate accan
 - TitaNet small di NVIDIA (NeMo), Apache 2.0
 - pyannote segmentation 3.0 del CNRS, MIT, convertito per sherpa-onnx dal progetto k2-fsa
 - Whisper large-v3-turbo di OpenAI, MIT, convertito per CTranslate2 da Mobius Labs
+
+I caratteri del riquadro degli avvisi, Alegreya e Atkinson Hyperlegible Next, hanno la licenza SIL Open Font License 1.1, copiata accanto ai file in `caratteri-app/`.

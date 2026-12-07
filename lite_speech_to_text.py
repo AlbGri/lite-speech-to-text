@@ -10,8 +10,13 @@ import sys
 import threading
 from pathlib import Path
 
-from PyQt6.QtCore import Qt, pyqtSignal, QObject, QTimer
-from PyQt6.QtGui import QAction, QColor, QIcon, QPainter, QPixmap
+import ctypes.wintypes
+import winreg
+
+from PyQt6.QtCore import QAbstractNativeEventFilter, QRectF, Qt, pyqtSignal, QObject, QTimer
+from PyQt6.QtGui import (
+    QAction, QColor, QFont, QFontDatabase, QIcon, QPainter, QPen, QPixmap,
+)
 from PyQt6.QtWidgets import (
     QApplication, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
     QGroupBox, QHBoxLayout, QLabel, QMessageBox, QPushButton, QRadioButton, QSystemTrayIcon,
@@ -32,6 +37,23 @@ logging.basicConfig(level=logging.INFO, format="%(message)s")
 log = logging.getLogger(__name__)
 
 CONFIG_FILE = "config.json"
+
+# Stile comune versione 2026-12-05.1
+STYLE = {
+    "light": {"bg": "#e7e9ef", "ink": "#26242b", "muted": "#625f69", "accent": "#f6eb61"},
+    "dark": {"bg": "#19171c", "ink": "#e7e7ee", "muted": "#a6a5af", "accent": "#f6eb61"},
+}
+
+# Colori propri dell'app: pronto e registra
+READY_COLOR = "#4CAF50"
+RECORDING_COLOR = "#F44336"
+
+# Nell'exe i file inclusi stanno in sys._MEIPASS (_internal), non accanto all'exe
+FONT_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent)) / "caratteri-app"
+FONT_FILES = ("alegreya_700.ttf", "atkinson_next_400.ttf")
+
+PERSONALIZE_KEY = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
+WM_SETTINGCHANGE = 0x001A
 
 
 def get_base_dir() -> Path:
@@ -60,24 +82,82 @@ def save_config(config: dict) -> None:
         json.dump(config, f, indent=2)
 
 
-def create_icon(color: str) -> QIcon:
-    """Crea icona circolare colorata per il system tray."""
-    size = 64
-    pixmap = QPixmap(size, size)
-    pixmap.fill(Qt.GlobalColor.transparent)
-    painter = QPainter(pixmap)
-    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    painter.setBrush(QColor(color))
-    painter.setPen(Qt.PenStyle.NoPen)
-    painter.drawEllipse(4, 4, size - 8, size - 8)
-    painter.end()
-    return QIcon(pixmap)
+def load_fonts() -> None:
+    """Registra i caratteri dello stile comune, usati solo nel riquadro di avviso."""
+    for name in FONT_FILES:
+        if QFontDatabase.addApplicationFont(str(FONT_DIR / name)) == -1:
+            log.warning("Carattere non caricato: %s", FONT_DIR / name)
+
+
+def app_palette() -> dict:
+    """Colori dello stile per la modalità delle app, quella che Qt legge."""
+    dark = QApplication.styleHints().colorScheme() == Qt.ColorScheme.Dark
+    return STYLE["dark" if dark else "light"]
+
+
+def taskbar_is_light() -> bool:
+    """Modalità della barra delle applicazioni, che può differire da quella delle app."""
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, PERSONALIZE_KEY) as key:
+            return winreg.QueryValueEx(key, "SystemUsesLightTheme")[0] == 1
+    except OSError:
+        return False
+
+
+def create_icon(color: str, border: str | None = None) -> QIcon:
+    """Crea icona circolare colorata per il system tray.
+
+    Una misura per ogni scala dello schermo, perché il bordo resti di 1 px.
+    """
+    icon = QIcon()
+    for size in (16, 20, 24, 32, 48, 64):
+        pixmap = QPixmap(size, size)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setBrush(QColor(color))
+        painter.setPen(QPen(QColor(border), 1) if border else Qt.PenStyle.NoPen)
+        margin = size / 16
+        painter.drawEllipse(QRectF(margin, margin, size - 2 * margin, size - 2 * margin)
+                            .adjusted(0.5, 0.5, -0.5, -0.5))
+        painter.end()
+        icon.addPixmap(pixmap)
+    return icon
+
+
+def create_icons() -> dict[str, QIcon]:
+    """Icone degli stati secondo la modalità della barra delle applicazioni."""
+    palette = STYLE["light" if taskbar_is_light() else "dark"]
+    return {
+        "ready": create_icon(READY_COLOR),
+        "recording": create_icon(RECORDING_COLOR),
+        "processing": create_icon(palette["accent"],
+                                  palette["ink"] if taskbar_is_light() else None),
+        "loading": create_icon(palette["muted"]),
+    }
+
+
+class ThemeChangeFilter(QAbstractNativeEventFilter):
+    """Avvisa quando Windows cambia modalità chiara o scura (anche solo della barra)."""
+
+    def __init__(self, callback) -> None:
+        super().__init__()
+        self.callback = callback
+
+    def nativeEventFilter(self, event_type, message):
+        if event_type == b"windows_generic_MSG":
+            msg = ctypes.wintypes.MSG.from_address(int(message))
+            if (msg.message == WM_SETTINGCHANGE and msg.lParam
+                    and ctypes.wstring_at(msg.lParam) == "ImmersiveColorSet"):
+                QTimer.singleShot(0, self.callback)
+        return False, 0
 
 
 class Toast(QWidget):
     """Avviso in basso a destra, al posto delle notifiche di Windows che si possono spegnere.
 
     Non prende il focus: la dettatura incolla nella finestra attiva.
+    Fondo disegnato a mano: un foglio Qt non arrotonda gli angoli di una finestra senza cornice.
     """
 
     def __init__(self) -> None:
@@ -85,16 +165,37 @@ class Toast(QWidget):
                          | Qt.WindowType.WindowStaysOnTopHint
                          | Qt.WindowType.WindowDoesNotAcceptFocus)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setFixedWidth(360)
-        self.setStyleSheet(
-            "QWidget { background: #263238; color: #ECEFF1; }"
-            "QLabel#title { font-weight: bold; }")
         layout = QVBoxLayout(self)
-        self.title = QLabel(objectName="title")
-        self.text = QLabel(wordWrap=True)
+        layout.setContentsMargins(12, 12, 12, 12)
+        title_font = QFont("Alegreya")
+        title_font.setPixelSize(17)
+        title_font.setWeight(QFont.Weight.Bold)
+        text_font = QFont("Atkinson Hyperlegible Next")
+        text_font.setPixelSize(16)
+        self.title = QLabel(font=title_font)
+        self.text = QLabel(wordWrap=True, font=text_font)
         layout.addWidget(self.title)
         layout.addWidget(self.text)
         self.timer = QTimer(self, singleShot=True, timeout=self.hide)
+        QApplication.styleHints().colorSchemeChanged.connect(self._apply_theme)
+        self._apply_theme()
+        # Finestra creata subito: WM_SETTINGCHANGE (cambio di modalità) arriva solo a quelle esistenti
+        self.winId()
+
+    def _apply_theme(self) -> None:
+        self.colors = app_palette()
+        self.setStyleSheet(f"QLabel {{ color: {self.colors['bg']}; background: transparent; }}")
+        self.update()
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(self.colors["ink"]))
+        painter.drawRoundedRect(QRectF(self.rect()), 6, 6)
+        painter.end()
 
     def show_message(self, title: str, text: str, milliseconds: int) -> None:
         """Mostra l'avviso; uno nuovo sostituisce il precedente."""
@@ -367,13 +468,9 @@ class TrayApp(QObject):
         self._bridge.result_ready.connect(self._on_result)
         self._bridge.error_occurred.connect(self._on_error)
 
-        # Icone
-        self.icons = {
-            "ready": create_icon("#4CAF50"),
-            "recording": create_icon("#F44336"),
-            "processing": create_icon("#FFC107"),
-            "loading": create_icon("#9E9E9E"),
-        }
+        self.icons = create_icons()
+        self._theme_filter = ThemeChangeFilter(self._update_icons)
+        QApplication.instance().installNativeEventFilter(self._theme_filter)
 
         # System tray
         self.tray = QSystemTrayIcon(self.icons["loading"])
@@ -385,6 +482,7 @@ class TrayApp(QObject):
         self._menu.addAction(self.status_action)
         self._menu.addSeparator()
         self.pause_action = QAction("Sospendi dettatura", self._menu, checkable=True)
+        self.pause_action.setChecked(True)
         self.pause_action.toggled.connect(lambda: self._set_status(*self._status))
         self._menu.addAction(self.pause_action)
         self.enter_action = QAction("Invio automatico", self._menu, checkable=True)
@@ -424,7 +522,9 @@ class TrayApp(QObject):
             save_config(new_config)
             self._start_engine(new_config)
             if first_run:
-                use = ("CTRL sinistro per dettare, clic destro sull'icona per trascrivere un file."
+                use = ("La dettatura parte sospesa: togli la spunta da Sospendi dettatura nel "
+                       "menu, poi CTRL sinistro per dettare. Clic destro sull'icona per il menu "
+                       "e per trascrivere un file."
                        if new_config["device_name"]
                        else "Clic destro sull'icona per trascrivere un file.")
                 self.toast.show_message(
@@ -651,6 +751,10 @@ class TrayApp(QObject):
             tooltip += f" ({engine_name})"
         self.tray.setToolTip(tooltip)
 
+    def _update_icons(self) -> None:
+        self.icons = create_icons()
+        self._set_status(*self._status)
+
     def _quit(self) -> None:
         self._stop_listener()
         if self.engine:
@@ -671,6 +775,7 @@ def main() -> None:
 
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
+    load_fonts()
 
     tray_app = TrayApp()  # noqa: F841 (must keep reference)
     sys.exit(app.exec())

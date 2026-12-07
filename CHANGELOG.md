@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.0 - 7 dicembre 2026
+
+- All'avvio la dettatura parte sospesa e si attiva togliendo la spunta da "Sospendi dettatura" nel menu
+- Il riquadro degli avvisi ha colori e caratteri nuovi e segue il tema chiaro o scuro di Windows
+- Le icone gialla e grigia hanno tinte nuove e seguono il colore della barra delle applicazioni
+
 ## 1.1.0 - 7 dicembre 2026
 
 - L'eseguibile per Windows, allegato alla release, gira sul processore con Parakeet e la separazione delle voci inclusi. Whisper Turbo per i file si aggiunge con uno zip a parte
